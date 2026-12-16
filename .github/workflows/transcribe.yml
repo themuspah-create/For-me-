@@ -1,0 +1,57 @@
+name: Transcribe
+
+on:
+  push:
+    paths: ["audio/**"]
+  workflow_dispatch:
+
+jobs:
+  transcribe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - run: pip install faster-whisper==1.1.1
+
+      - name: Transcribe audio
+        run: |
+          cat > transcribe.py <<'PY'
+          from pathlib import Path
+          from faster_whisper import WhisperModel
+
+          files = [p for p in Path("audio").glob("*")
+                   if p.suffix.lower() in {".mp3", ".wav", ".m4a", ".mp4", ".ogg", ".flac", ".aac", ".opus"}]
+          if not files:
+              raise SystemExit("No audio files found in the audio/ folder")
+
+          model = WhisperModel("large-v3-turbo", device="cpu", compute_type="int8")
+          Path("out").mkdir(exist_ok=True)
+
+          for f in files:
+              segments, _ = model.transcribe(str(f), language="en", beam_size=5, vad_filter=True)
+              paragraphs, current, timed = [], "", []
+              for s in segments:
+                  text = s.text.strip()
+                  m, sec = divmod(int(s.start), 60)
+                  h, m = divmod(m, 60)
+                  timed.append(f"[{h:02}:{m:02}:{sec:02}] {text}")
+                  print(timed[-1], flush=True)
+                  if current and len(current) + len(text) + 1 > 500:
+                      paragraphs.append(current)
+                      current = text
+                  else:
+                      current = f"{current} {text}".strip()
+              paragraphs.append(current)
+              Path(f"out/{f.stem}.txt").write_text("\n\n".join(paragraphs), encoding="utf-8")
+              Path(f"out/{f.stem}_timed.txt").write_text("\n".join(timed), encoding="utf-8")
+          PY
+          python transcribe.py
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: transcript
+          path: out/
